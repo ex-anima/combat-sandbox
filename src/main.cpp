@@ -2,9 +2,12 @@
 #include "episode.h"
 
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
 #include <limits>
+#include <locale>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -32,6 +35,7 @@ struct Options {
     std::filesystem::path recording;
     std::filesystem::path replay;
     bool headless = false;
+    bool stdio = false;
 };
 
 std::uint32_t number(Arguments value) {
@@ -61,6 +65,8 @@ Options parse(int argc, const Arguments::value_type* const* argv) {
         };
         if (arg == ARG("--headless")) {
             options.headless = true;
+        } else if (arg == ARG("--policy-stdio")) {
+            options.stdio = true;
         } else if (arg == ARG("--seed")) {
             options.seed = number(value());
         } else if (arg == ARG("--ticks")) {
@@ -88,8 +94,11 @@ Options parse(int argc, const Arguments::value_type* const* argv) {
     if (!options.replay.empty() && argc != 3) {
         throw std::runtime_error("--replay must be used by itself");
     }
-    if (!options.headless && (options.policy || options.ticks)) {
-        throw std::runtime_error("--policy and --ticks require --headless");
+    if (options.stdio && (options.headless || options.policy)) {
+        throw std::runtime_error("--policy-stdio is a separate controller mode");
+    }
+    if (!(options.headless || options.stdio) && (options.policy || options.ticks)) {
+        throw std::runtime_error("--policy requires --headless; --ticks requires a headless controller");
     }
     return options;
 }
@@ -98,12 +107,46 @@ void printHelp() {
     std::cout << "exanima-sandbox [--seed N] [--record NEW_DIRECTORY]\n"
               << "exanima-sandbox --headless [--policy cautious|aggressive] [--seed N]\n"
               << "               [--ticks N] [--record NEW_DIRECTORY]\n"
+              << "exanima-sandbox --policy-stdio [--seed N] [--ticks N] [--record NEW_DIRECTORY]\n"
               << "exanima-sandbox --replay EPISODE.tsv\n";
+}
+
+Input readController(const State& s) {
+    std::cout << "state\t" << s.tick << '\t' << s.player.position.x << '\t' << s.player.position.y
+              << '\t' << s.enemy.position.x << '\t' << s.enemy.position.y
+              << '\t' << s.player.health << '\t' << s.enemy.health
+              << '\t' << s.meleeCooldown << '\t' << s.rangedCooldown << '\t' << s.parryCooldown
+              << '\t' << s.dodgeCooldown << '\t' << s.enemyWindup << '\t' << s.enemyRecovery
+              << '\t' << s.projectile.ticks << '\t' << s.parryTicks << '\t' << s.dodgeTicks
+              << '\t' << canReachWithMelee(s) << std::endl;
+    std::string line;
+    if (!std::getline(std::cin, line)) {
+        throw std::runtime_error("External controller ended before the episode");
+    }
+    std::istringstream fields(line);
+    Input input;
+    std::string action, extra;
+    if (!(fields >> input.x >> input.y >> action) || fields >> extra
+        || input.x < -1 || input.x > 1 || input.y < -1 || input.y > 1) {
+        throw std::runtime_error("Expected controller input: move_x move_y action");
+    }
+    for (auto choice : {Action::None, Action::Melee, Action::Ranged, Action::Parry, Action::Dodge}) {
+        if (action == actionName(choice)) {
+            input.action = choice;
+            return input;
+        }
+    }
+    throw std::runtime_error("Unknown external controller action");
 }
 
 void runHeadless(const Options& options) {
     const auto policy = options.policy.value_or(Policy::Cautious);
-    const auto controller = policy == Policy::Cautious ? "cautious" : "aggressive";
+    const auto controller = options.stdio ? "external"
+        : (policy == Policy::Cautious ? "cautious" : "aggressive");
+    if (options.stdio) {
+        std::cout.imbue(std::locale::classic());
+        std::cout << std::setprecision(std::numeric_limits<float>::max_digits10);
+    }
     Arena arena(options.seed);
     std::optional<EpisodeLog> log;
     if (!options.recording.empty()) {
@@ -113,7 +156,7 @@ void runHeadless(const Options& options) {
     const auto tickLimit = options.ticks.value_or(3600);
     while (arena.state().tick < tickLimit && arena.state().outcome == Outcome::Active) {
         const State before = arena.state();
-        const auto input = baseline(before, policy);
+        const auto input = options.stdio ? readController(before) : baseline(before, policy);
         const auto step = arena.advance(input);
         if (log) {
             log->frame(before, input, step, arena.state());
@@ -122,6 +165,12 @@ void runHeadless(const Options& options) {
     const auto& state = arena.state();
     if (log) {
         log->finish(state, "limit");
+    }
+    if (options.stdio) {
+        std::cout << "end\t" << state.tick << '\t' << state.player.health << '\t' << state.enemy.health
+                  << '\t' << (state.outcome == Outcome::Active ? "limit" : outcomeName(state.outcome))
+                  << std::endl;
+        return;
     }
     std::cout << "policy=" << controller << " seed=" << options.seed << " ticks=" << state.tick
               << " player_hp=" << state.player.health << " enemy_hp=" << state.enemy.health
@@ -140,7 +189,7 @@ int run(int argc, const Arguments::value_type* const* argv) {
         const auto options = parse(argc, argv);
         if (!options.replay.empty()) {
             verifyReplay(options.replay);
-        } else if (options.headless) {
+        } else if (options.headless || options.stdio) {
             runHeadless(options);
         } else {
 #ifdef _WIN32

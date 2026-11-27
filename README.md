@@ -46,4 +46,6 @@ ctest --test-dir build -C Release --output-on-failure
 
 시뮬레이션은 60 Hz 고정 틱으로 동작한다. 현재 규칙은 v2 TSV로 시드, 틱별 관측, 요청·적용 행동과 결과를 기록한다. `--replay`는 v1과 v2 기록을 각각 해당 전투 규칙으로 다시 실행해 결과가 일치하는지 검사한다.
 
+`--policy-stdio`로 외부 정책을 연결하면 매 틱의 관측을 표준 출력으로 받고 이동과 행동을 표준 입력으로 보낼 수 있다. [외부 정책 인터페이스](https://github.com/ex-anima/docs/blob/feature/sandbox-first/SANDBOX_DECISIONS.md#외부-정책-실행)
+
 [에피소드 TSV 규격](https://github.com/ex-anima/docs/blob/84f959a59a624b49bdf25a93ad2b65a540b93ced/SANDBOX_EPISODE_LOG.md) · [통합 프로젝트 기획서 v0.2](https://github.com/ex-anima/docs/blob/84f959a59a624b49bdf25a93ad2b65a540b93ced/PROJECT_PLAN.md)

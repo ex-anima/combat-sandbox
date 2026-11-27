@@ -50,3 +50,13 @@ execute_process(COMMAND "${SANDBOX}" --replay "${run}/unfinished.tsv"
 if(NOT unfinished_result EQUAL 1 OR NOT unfinished_error MATCHES "missing episode ending")
     message(FATAL_ERROR "Incomplete recordings must fail replay")
 endif()
+
+file(WRITE "${run}/controller.tsv" "0\t0\tnone\n1\t0\tranged\n")
+execute_process(COMMAND "${SANDBOX}" --policy-stdio --seed 42 --ticks 2 --record "${run}/external"
+    INPUT_FILE "${run}/controller.tsv" OUTPUT_VARIABLE messages COMMAND_ERROR_IS_FATAL ANY)
+if(NOT messages MATCHES "state\t0\t" OR NOT messages MATCHES "state\t1\t"
+   OR NOT messages MATCHES "end\t2\t100\t100\tlimit")
+    message(FATAL_ERROR "External controller must receive two states and the episode result")
+endif()
+execute_process(COMMAND "${SANDBOX}" --replay "${run}/external/episode-1.tsv"
+    COMMAND_ERROR_IS_FATAL ANY)

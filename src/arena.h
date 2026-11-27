@@ -82,6 +82,7 @@ private:
 };
 
 Input baseline(const State& state, Policy policy);
+bool canReachWithMelee(const State& state);
 std::string_view actionName(Action action);
 std::string_view outcomeName(Outcome outcome);
 

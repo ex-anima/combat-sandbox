@@ -70,6 +70,10 @@ Vec2 retreat(Vec2 position, Vec2 toEnemy) {
 
 }  // namespace
 
+bool canReachWithMelee(const State& state) {
+    return length(state.enemy.position - state.player.position) <= meleeRange;
+}
+
 Arena::Arena(std::uint32_t seed, Ruleset ruleset) : random_(seed), ruleset_(ruleset) {
     state_.player = {{190, 260}, playerMaxHealth};
     const int offset = static_cast<int>(random_() % 121) - 60;
@@ -95,7 +99,7 @@ Step Arena::advance(Input input) {
             if (s.meleeCooldown == 0) {
                 s.meleeCooldown = 28;
                 step.applied = Action::Melee;
-                if (length(toEnemy) <= meleeRange) {
+                if (canReachWithMelee(s)) {
                     const int amount = spacing && s.enemyRecovery == 0 ? 8 : 22;
                     damage(s.enemy, amount, step.damageToEnemy);
                 }
