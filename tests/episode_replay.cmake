@@ -1,0 +1,49 @@
+string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef run_id)
+set(run "test-recordings/${run_id}")
+file(MAKE_DIRECTORY "${run}")
+
+foreach(sample IN ITEMS cautious-a cautious-b aggressive)
+    string(REGEX REPLACE "-.*" "" policy "${sample}")
+    set(directory "${run}/${sample}")
+    set(recording "${directory}/episode-1.tsv")
+    execute_process(COMMAND "${SANDBOX}" --headless --policy "${policy}"
+        --seed 42 --ticks 3600 --record "${directory}"
+        OUTPUT_VARIABLE outcome COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT outcome MATCHES "outcome=won")
+        message(FATAL_ERROR "${sample} did not complete: ${outcome}")
+    endif()
+    execute_process(COMMAND "${SANDBOX}" --replay "${recording}"
+        COMMAND_ERROR_IS_FATAL ANY)
+endforeach()
+
+set(cautious "${run}/cautious-a/episode-1.tsv")
+file(SHA256 "${cautious}" first_hash)
+file(SHA256 "${run}/cautious-b/episode-1.tsv" second_hash)
+if(NOT first_hash STREQUAL second_hash)
+    message(FATAL_ERROR "Same seed and controller produced different episode files")
+endif()
+
+file(READ "${cautious}" cautious_rows)
+file(READ "${run}/aggressive/episode-1.tsv" aggressive_rows)
+if(NOT cautious_rows MATCHES "\tranged\tranged\t" OR NOT cautious_rows MATCHES "\tdodge\tdodge\t")
+    message(FATAL_ERROR "Cautious controller did not demonstrate ranged attack and dodge")
+endif()
+if(NOT aggressive_rows MATCHES "\tmelee\tmelee\t" OR NOT aggressive_rows MATCHES "\tparry\tparry\t")
+    message(FATAL_ERROR "Aggressive controller did not demonstrate melee and parry")
+endif()
+
+execute_process(COMMAND "${SANDBOX}" --headless --record "${run}/cautious-a"
+    RESULT_VARIABLE duplicate_result ERROR_QUIET)
+file(SHA256 "${cautious}" persistent_hash)
+if(NOT duplicate_result EQUAL 1 OR NOT persistent_hash STREQUAL first_hash)
+    message(FATAL_ERROR "Recording to an existing directory must fail and preserve the episode")
+endif()
+
+string(REGEX REPLACE "# end[^\n]*\n$" "" unfinished "${cautious_rows}")
+file(WRITE "${run}/unfinished-native.tsv" "${unfinished}")
+configure_file("${run}/unfinished-native.tsv" "${run}/unfinished.tsv" @ONLY NEWLINE_STYLE LF)
+execute_process(COMMAND "${SANDBOX}" --replay "${run}/unfinished.tsv"
+    RESULT_VARIABLE unfinished_result ERROR_VARIABLE unfinished_error)
+if(NOT unfinished_result EQUAL 1 OR NOT unfinished_error MATCHES "missing episode ending")
+    message(FATAL_ERROR "Incomplete recordings must fail replay")
+endif()

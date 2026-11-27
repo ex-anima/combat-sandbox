@@ -1,0 +1,167 @@
+#include "arena.h"
+#include "episode.h"
+
+#include <filesystem>
+#include <iostream>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace exanima::sandbox {
+
+#ifdef _WIN32
+int playWindow(std::uint32_t seed, const std::filesystem::path& recording);
+#endif
+
+namespace {
+
+using Arguments = std::basic_string_view<std::filesystem::path::value_type>;
+
+#ifdef _WIN32
+#define ARG(text) L##text
+#else
+#define ARG(text) text
+#endif
+
+struct Options {
+    std::uint32_t seed = 42;
+    std::optional<std::uint32_t> ticks;
+    std::optional<Policy> policy;
+    std::filesystem::path recording;
+    std::filesystem::path replay;
+    bool headless = false;
+};
+
+std::uint32_t number(Arguments value) {
+    if (value.empty() || value.find_first_not_of(ARG("0123456789")) != Arguments::npos) {
+        throw std::runtime_error("Expected a non-negative 32-bit integer");
+    }
+    std::uint32_t result{};
+    for (const auto digit : value) {
+        const auto number = static_cast<std::uint32_t>(digit - ARG('0'));
+        if (result > (std::numeric_limits<std::uint32_t>::max() - number) / 10) {
+            throw std::runtime_error("Expected a non-negative 32-bit integer");
+        }
+        result = result * 10 + number;
+    }
+    return result;
+}
+
+Options parse(int argc, const Arguments::value_type* const* argv) {
+    Options options;
+    for (int i = 1; i < argc; ++i) {
+        const Arguments arg = argv[i];
+        const auto value = [&] {
+            if (++i == argc || Arguments(argv[i]).empty() || Arguments(argv[i]).substr(0, 2) == ARG("--")) {
+                throw std::runtime_error("Missing option value");
+            }
+            return Arguments(argv[i]);
+        };
+        if (arg == ARG("--headless")) {
+            options.headless = true;
+        } else if (arg == ARG("--seed")) {
+            options.seed = number(value());
+        } else if (arg == ARG("--ticks")) {
+            options.ticks = number(value());
+            if (*options.ticks == 0) {
+                throw std::runtime_error("--ticks must be greater than zero");
+            }
+        } else if (arg == ARG("--policy")) {
+            const auto policy = value();
+            if (policy == ARG("cautious")) {
+                options.policy = Policy::Cautious;
+            } else if (policy == ARG("aggressive")) {
+                options.policy = Policy::Aggressive;
+            } else {
+                throw std::runtime_error("--policy must be cautious or aggressive");
+            }
+        } else if (arg == ARG("--record")) {
+            options.recording = value();
+        } else if (arg == ARG("--replay")) {
+            options.replay = value();
+        } else {
+            throw std::runtime_error("Unknown option. Run with --help.");
+        }
+    }
+    if (!options.replay.empty() && argc != 3) {
+        throw std::runtime_error("--replay must be used by itself");
+    }
+    if (!options.headless && (options.policy || options.ticks)) {
+        throw std::runtime_error("--policy and --ticks require --headless");
+    }
+    return options;
+}
+
+void printHelp() {
+    std::cout << "exanima-sandbox [--seed N] [--record NEW_DIRECTORY]\n"
+              << "exanima-sandbox --headless [--policy cautious|aggressive] [--seed N]\n"
+              << "               [--ticks N] [--record NEW_DIRECTORY]\n"
+              << "exanima-sandbox --replay EPISODE.tsv\n";
+}
+
+void runHeadless(const Options& options) {
+    const auto policy = options.policy.value_or(Policy::Cautious);
+    const auto controller = policy == Policy::Cautious ? "cautious" : "aggressive";
+    Arena arena(options.seed);
+    std::optional<EpisodeLog> log;
+    if (!options.recording.empty()) {
+        createRecordingDirectory(options.recording);
+        log.emplace(options.recording, 1, options.seed, controller);
+    }
+    const auto tickLimit = options.ticks.value_or(3600);
+    while (arena.state().tick < tickLimit && arena.state().outcome == Outcome::Active) {
+        const State before = arena.state();
+        const auto input = baseline(before, policy);
+        const auto step = arena.advance(input);
+        if (log) {
+            log->frame(before, input, step, arena.state());
+        }
+    }
+    const auto& state = arena.state();
+    if (log) {
+        log->finish(state, "limit");
+    }
+    std::cout << "policy=" << controller << " seed=" << options.seed << " ticks=" << state.tick
+              << " player_hp=" << state.player.health << " enemy_hp=" << state.enemy.health
+              << " outcome=" << (state.outcome == Outcome::Active ? "limit" : outcomeName(state.outcome))
+              << '\n';
+}
+
+}  // namespace
+
+int run(int argc, const Arguments::value_type* const* argv) {
+    try {
+        if (argc == 2 && Arguments(argv[1]) == ARG("--help")) {
+            printHelp();
+            return 0;
+        }
+        const auto options = parse(argc, argv);
+        if (!options.replay.empty()) {
+            verifyReplay(options.replay);
+        } else if (options.headless) {
+            runHeadless(options);
+        } else {
+#ifdef _WIN32
+            return playWindow(options.seed, options.recording);
+#else
+            throw std::runtime_error("The player window requires Windows. Use --headless or --replay.");
+#endif
+        }
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "Sandbox: " << error.what() << '\n';
+        return 1;
+    }
+}
+
+}  // namespace exanima::sandbox
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+#else
+int main(int argc, char** argv) {
+#endif
+    return exanima::sandbox::run(argc, argv);
+}
