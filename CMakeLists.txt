@@ -26,6 +26,10 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(sandbox-arena-test tests/arena_spacing.cpp src/arena.cpp)
+    target_compile_features(sandbox-arena-test PRIVATE cxx_std_17)
+    target_include_directories(sandbox-arena-test PRIVATE src)
+    add_test(NAME sandbox_arena_spacing COMMAND sandbox-arena-test)
     add_test(NAME sandbox_episode_replay
         COMMAND ${CMAKE_COMMAND}
             "-DSANDBOX=$<TARGET_FILE:exanima-sandbox>"

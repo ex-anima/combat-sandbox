@@ -11,7 +11,10 @@ inline constexpr int arenaWidth = 800;
 inline constexpr int arenaHeight = 520;
 inline constexpr int playerMaxHealth = 100;
 inline constexpr int enemyMaxHealth = 100;
-inline constexpr int windupDuration = 24;
+inline constexpr float enemyAttackRange = 130;
+inline constexpr int spacingWindupTicks = 36;
+inline constexpr int spacingRecoveryMinTicks = 62;
+inline constexpr int spacingRecoveryMaxTicks = 74;
 
 struct Vec2 {
     float x = 0;
@@ -21,6 +24,7 @@ struct Vec2 {
 enum class Action { None, Melee, Ranged, Parry, Dodge };
 enum class Policy { Cautious, Aggressive };
 enum class Outcome { Active, Won, Lost };
+enum class Ruleset { Original, Spacing };
 
 struct Input {
     int x = 0;
@@ -67,13 +71,14 @@ struct Step {
 
 class Arena {
 public:
-    explicit Arena(std::uint32_t seed);
+    explicit Arena(std::uint32_t seed, Ruleset ruleset = Ruleset::Spacing);
     const State& state() const { return state_; }
     Step advance(Input input);
 
 private:
     State state_;
     std::mt19937 random_;
+    Ruleset ruleset_;
 };
 
 Input baseline(const State& state, Policy policy);

@@ -45,6 +45,14 @@ void circle(HDC dc, Vec2 position, int radius, COLORREF color, bool solid) {
     SelectObject(dc, old);
 }
 
+void phaseMeter(HDC dc, Vec2 position, int ticks, int maxTicks, COLORREF color) {
+    const int left = static_cast<int>(position.x) - 24;
+    const int top = static_cast<int>(position.y) + hudHeight - 39;
+    const int width = 48 * std::min(ticks, maxTicks) / maxTicks;
+    fill(dc, left, top, left + 48, top + 4, background);
+    fill(dc, left, top, left + width, top + 4, color);
+}
+
 void drawArena(HDC dc, const RECT& client, const State& s, std::uint32_t seed,
                bool recording, bool ready) {
     fill(dc, 0, 0, client.right, client.bottom, background);
@@ -77,6 +85,15 @@ void drawArena(HDC dc, const RECT& client, const State& s, std::uint32_t seed,
     if (recording) {
         text(dc, 460, 19, L"REC", amber);
     }
+    if (s.outcome == Outcome::Active && !ready) {
+        if (s.enemyWindup > 0) {
+            text(dc, 270, 36, L"WINDUP - step outside the ring", amber);
+        } else if (s.enemyRecovery > 0) {
+            text(dc, 270, 36, L"RECOVERY - approach or keep firing", cyan);
+        } else {
+            text(dc, 270, 36, L"Keep distance or draw an attack", muted);
+        }
+    }
     text(dc, 22, 58, L"WASD Move", muted);
     text(dc, 132, 58, L"J Melee", s.meleeCooldown == 0 ? white : muted);
     text(dc, 223, 58, L"K Ranged", s.rangedCooldown == 0 ? white : muted);
@@ -86,11 +103,11 @@ void drawArena(HDC dc, const RECT& client, const State& s, std::uint32_t seed,
 
     IntersectClipRect(dc, 0, hudHeight, arenaWidth, canvasHeight);
     if (s.enemyWindup > 0 && s.outcome == Outcome::Active) {
-        circle(dc, s.enemy.position, 130, amber, false);
-        const int left = static_cast<int>(s.enemy.position.x) - 24;
-        const int top = static_cast<int>(s.enemy.position.y) + hudHeight - 31;
-        fill(dc, left, top, left + 48, top + 4, background);
-        fill(dc, left, top, left + 48 * (windupDuration - s.enemyWindup) / windupDuration, top + 4, amber);
+        circle(dc, s.enemy.position, static_cast<int>(enemyAttackRange), amber, false);
+        phaseMeter(dc, s.enemy.position, spacingWindupTicks - s.enemyWindup, spacingWindupTicks, amber);
+    } else if (s.enemyRecovery > 0 && s.outcome == Outcome::Active) {
+        circle(dc, s.enemy.position, 31, cyan, false);
+        phaseMeter(dc, s.enemy.position, s.enemyRecovery, spacingRecoveryMaxTicks, cyan);
     }
     if (s.player.health > 0) {
         circle(dc, s.player.position, 15, cyan, true);

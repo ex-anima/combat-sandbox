@@ -8,7 +8,22 @@ namespace {
 
 constexpr float boundary = 22;
 constexpr float meleeRange = 85;
-constexpr float enemyRange = 130;
+constexpr float approachRange = enemyAttackRange - 10;
+
+struct Timing {
+    int enemyWindup;
+    int enemyRecovery;
+    int recoveryVariance;
+    int parryDuration;
+    int parryStagger;
+    int parryDamage;
+};
+
+constexpr Timing originalTiming{24, 32, 17, 9, 28, 12};
+constexpr Timing spacingTiming{
+    spacingWindupTicks, spacingRecoveryMinTicks, spacingRecoveryMaxTicks - spacingRecoveryMinTicks + 1,
+    18, 16, 0
+};
 
 Vec2 operator+(Vec2 a, Vec2 b) { return {a.x + b.x, a.y + b.y}; }
 Vec2 operator-(Vec2 a, Vec2 b) { return {a.x - b.x, a.y - b.y}; }
@@ -40,9 +55,22 @@ void damage(Actor& target, int amount, int& total) {
     total += dealt;
 }
 
+Vec2 retreat(Vec2 position, Vec2 toEnemy) {
+    const Vec2 away = toEnemy * -1;
+    const Vec2 projected = position + unit(away) * 75;
+    const Vec2 clamped = insideArena(projected);
+    if (length(projected - clamped) < 1) {
+        return away;
+    }
+    const Vec2 tangent{toEnemy.y, -toEnemy.x};
+    const Vec2 toCenter = Vec2{arenaWidth / 2.0f, arenaHeight / 2.0f} - position;
+    const float towardCenter = tangent.x * toCenter.x + tangent.y * toCenter.y;
+    return towardCenter >= 0 ? tangent : tangent * -1;
+}
+
 }  // namespace
 
-Arena::Arena(std::uint32_t seed) : random_(seed) {
+Arena::Arena(std::uint32_t seed, Ruleset ruleset) : random_(seed), ruleset_(ruleset) {
     state_.player = {{190, 260}, playerMaxHealth};
     const int offset = static_cast<int>(random_() % 121) - 60;
     state_.enemy = {{610, 260.0f + static_cast<float>(offset)}, enemyMaxHealth};
@@ -56,6 +84,8 @@ Step Arena::advance(Input input) {
     }
 
     auto& s = state_;
+    const bool spacing = ruleset_ == Ruleset::Spacing;
+    const auto& timing = spacing ? spacingTiming : originalTiming;
     const Vec2 move = unit({static_cast<float>(std::clamp(input.x, -1, 1)),
                             static_cast<float>(std::clamp(input.y, -1, 1))});
     const Vec2 toEnemy = s.enemy.position - s.player.position;
@@ -66,7 +96,8 @@ Step Arena::advance(Input input) {
                 s.meleeCooldown = 28;
                 step.applied = Action::Melee;
                 if (length(toEnemy) <= meleeRange) {
-                    damage(s.enemy, 22, step.damageToEnemy);
+                    const int amount = spacing && s.enemyRecovery == 0 ? 8 : 22;
+                    damage(s.enemy, amount, step.damageToEnemy);
                 }
             }
             break;
@@ -80,7 +111,7 @@ Step Arena::advance(Input input) {
         case Action::Parry:
             if (s.parryCooldown == 0) {
                 s.parryCooldown = 45;
-                s.parryTicks = 9;
+                s.parryTicks = timing.parryDuration;
                 step.applied = Action::Parry;
             }
             break;
@@ -115,13 +146,14 @@ Step Arena::advance(Input input) {
         const float distance = length(toPlayer);
         if (s.enemyWindup > 0) {
             if (--s.enemyWindup == 0) {
-                s.enemyRecovery = 32 + static_cast<int>(random_() % 17);
-                step.dodged = s.dodgeTicks > 0 && distance <= enemyRange;
-                if (distance <= enemyRange && !step.dodged) {
+                s.enemyRecovery = timing.enemyRecovery
+                    + static_cast<int>(random_() % timing.recoveryVariance);
+                step.dodged = s.dodgeTicks > 0 && distance <= enemyAttackRange;
+                if (distance <= enemyAttackRange && !step.dodged) {
                     if (s.parryTicks > 0) {
                         step.parried = true;
-                        s.enemyRecovery += 28;
-                        damage(s.enemy, 12, step.damageToEnemy);
+                        s.enemyRecovery += timing.parryStagger;
+                        damage(s.enemy, timing.parryDamage, step.damageToEnemy);
                     } else {
                         damage(s.player, 24, step.damageToPlayer);
                     }
@@ -129,8 +161,8 @@ Step Arena::advance(Input input) {
             }
         } else if (s.enemyRecovery > 0) {
             decrement(s.enemyRecovery);
-        } else if (distance <= enemyRange - 10) {
-            s.enemyWindup = windupDuration;
+        } else if (distance <= approachRange) {
+            s.enemyWindup = timing.enemyWindup;
         } else {
             s.enemy.position = insideArena(s.enemy.position + unit(toPlayer) * 2.8f);
         }
@@ -155,35 +187,35 @@ Step Arena::advance(Input input) {
 Input baseline(const State& s, Policy policy) {
     const Vec2 toEnemy = s.enemy.position - s.player.position;
     const float distance = length(toEnemy);
-    const bool strikeSoon = s.enemyWindup > 0 && s.enemyWindup <= 5;
     Vec2 move{};
     Action action = Action::None;
 
     if (policy == Policy::Cautious) {
-        if (distance < 150) {
-            move = toEnemy * -1;
-            const Vec2 projected = s.player.position + unit(move) * 85;
-            if (insideArena(projected).x != projected.x ||
-                insideArena(projected).y != projected.y) {
-                move = Vec2{arenaWidth / 2.0f, arenaHeight / 2.0f} - s.player.position;
-            }
-        } else if (distance > 310) {
+        if (distance < 205) {
+            move = retreat(s.player.position, toEnemy);
+        } else if (distance > 315) {
             move = toEnemy;
         }
-        if (strikeSoon && s.dodgeCooldown == 0) {
-            action = Action::Dodge;
-        } else if (s.rangedCooldown == 0 && s.projectile.ticks == 0 && distance < 390) {
+        if (s.rangedCooldown == 0 && s.projectile.ticks == 0 && distance < 385) {
             action = Action::Ranged;
         }
-    } else {
-        if (distance > 69 && !(strikeSoon && s.parryCooldown != 0)) {
+    } else if (s.enemyWindup > 0) {
+        if (distance < enemyAttackRange + 18) {
+            move = retreat(s.player.position, toEnemy);
+        }
+    } else if (s.enemyRecovery > 22) {
+        if (distance > meleeRange - 5) {
             move = toEnemy;
         }
-        if (strikeSoon && distance <= enemyRange && s.parryCooldown == 0) {
-            action = Action::Parry;
-        } else if (distance <= meleeRange && s.meleeCooldown == 0) {
+        if (distance <= meleeRange && s.meleeCooldown == 0) {
             action = Action::Melee;
         }
+    } else if (s.enemyRecovery > 0) {
+        if (distance < enemyAttackRange + 18) {
+            move = retreat(s.player.position, toEnemy);
+        }
+    } else if (distance > approachRange - 10) {
+        move = toEnemy;
     }
     return {axis(move.x), axis(move.y), action};
 }

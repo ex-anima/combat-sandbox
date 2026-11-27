@@ -13,7 +13,9 @@
 namespace exanima::sandbox {
 namespace {
 
-constexpr std::string_view formatPrefix = "# sandbox-episode-v1\tseed=";
+constexpr std::string_view originalPrefix = "# sandbox-episode-v1\tseed=";
+constexpr std::string_view spacingPrefix = "# sandbox-episode-v2\tseed=";
+static_assert(originalPrefix.size() == spacingPrefix.size());
 constexpr std::string_view controllerTag = "\tcontroller=";
 constexpr std::string_view footerPrefix = "# end\t";
 constexpr std::array actions{Action::None, Action::Melee, Action::Ranged,
@@ -115,7 +117,7 @@ EpisodeLog::EpisodeLog(const std::filesystem::path& directory, unsigned episode,
     stream_.exceptions(std::ios::failbit | std::ios::badbit);
     stream_.open(partial_, std::ios::binary);
     stream_.imbue(std::locale::classic());
-    stream_ << formatPrefix << seed << controllerTag << controller << '\n' << columns << '\n';
+    stream_ << spacingPrefix << seed << controllerTag << controller << '\n' << columns << '\n';
 }
 
 void EpisodeLog::frame(const State& before, Input input, const Step& step, const State& after) {
@@ -132,19 +134,24 @@ void EpisodeLog::finish(const State& state, std::string_view stopReason) {
 void verifyReplay(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     std::string line;
-    if (!std::getline(file, line) || line.compare(0, formatPrefix.size(), formatPrefix) != 0) {
+    if (!std::getline(file, line)) {
         throw std::runtime_error("Unsupported or missing replay header");
     }
-    const auto endSeed = line.find(controllerTag, formatPrefix.size());
+    const auto prefix = std::string_view(line).substr(0, spacingPrefix.size());
+    if (prefix != spacingPrefix && prefix != originalPrefix) {
+        throw std::runtime_error("Unsupported or missing replay header");
+    }
+    const auto ruleset = prefix == spacingPrefix ? Ruleset::Spacing : Ruleset::Original;
+    const auto endSeed = line.find(controllerTag, prefix.size());
     if (endSeed == std::string::npos || endSeed + controllerTag.size() == line.size()) {
         throw std::runtime_error("Missing replay controller");
     }
     const auto seed = parseInteger<std::uint32_t>(
-        std::string_view(line).substr(formatPrefix.size(), endSeed - formatPrefix.size()));
+        std::string_view(line).substr(prefix.size(), endSeed - prefix.size()));
     if (!std::getline(file, line) || line != columns) {
         throw std::runtime_error("Unexpected replay columns");
     }
-    Arena arena(seed);
+    Arena arena(seed, ruleset);
     while (std::getline(file, line)) {
         const State before = arena.state();
         if (line.compare(0, footerPrefix.size(), footerPrefix) == 0) {

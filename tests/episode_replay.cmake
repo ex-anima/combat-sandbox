@@ -25,11 +25,14 @@ endif()
 
 file(READ "${cautious}" cautious_rows)
 file(READ "${run}/aggressive/episode-1.tsv" aggressive_rows)
-if(NOT cautious_rows MATCHES "\tranged\tranged\t" OR NOT cautious_rows MATCHES "\tdodge\tdodge\t")
-    message(FATAL_ERROR "Cautious controller did not demonstrate ranged attack and dodge")
+if(NOT cautious_rows MATCHES "\tranged\tranged\t")
+    message(FATAL_ERROR "Cautious controller did not demonstrate ranged attacks")
 endif()
-if(NOT aggressive_rows MATCHES "\tmelee\tmelee\t" OR NOT aggressive_rows MATCHES "\tparry\tparry\t")
-    message(FATAL_ERROR "Aggressive controller did not demonstrate melee and parry")
+if(NOT aggressive_rows MATCHES "\tmelee\tmelee\t")
+    message(FATAL_ERROR "Aggressive controller did not demonstrate melee attacks")
+endif()
+if(cautious_rows MATCHES "\t(dodge|parry)\t" OR aggressive_rows MATCHES "\t(dodge|parry)\t")
+    message(FATAL_ERROR "Spacing controllers must complete without timed defense inputs")
 endif()
 
 execute_process(COMMAND "${SANDBOX}" --headless --record "${run}/cautious-a"
