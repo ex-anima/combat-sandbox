@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <random>
 #include <string_view>
@@ -25,6 +26,14 @@ enum class Action { None, Melee, Ranged, Parry, Dodge };
 enum class Policy { Cautious, Aggressive };
 enum class Outcome { Active, Won, Lost };
 enum class Ruleset { Original, Spacing };
+enum class Layout { Standard, Inset };
+
+struct Bounds {
+    float left;
+    float right;
+    float top;
+    float bottom;
+};
 
 struct Input {
     int x = 0;
@@ -71,16 +80,20 @@ struct Step {
 
 class Arena {
 public:
-    explicit Arena(std::uint32_t seed, Ruleset ruleset = Ruleset::Spacing);
+    explicit Arena(std::uint32_t seed, Ruleset ruleset = Ruleset::Spacing, Layout layout = Layout::Standard);
     const State& state() const { return state_; }
+    std::array<float, 8> movementAvailability() const;
     Step advance(Input input);
 
 private:
     State state_;
     std::mt19937 random_;
     Ruleset ruleset_;
+    Bounds bounds_;
 };
 
+Bounds movementBounds(Layout layout);
+std::array<float, 8> movementAvailability(Vec2 position, Bounds bounds);
 Input baseline(const State& state, Policy policy);
 bool canReachWithMelee(const State& state);
 std::string_view actionName(Action action);

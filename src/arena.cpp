@@ -7,6 +7,8 @@ namespace exanima::sandbox {
 namespace {
 
 constexpr float boundary = 22;
+constexpr float walkingSpeed = 3.4f;
+constexpr int probeTicks = tickRate / 10;
 constexpr float meleeRange = 85;
 constexpr float approachRange = enemyAttackRange - 10;
 
@@ -36,9 +38,9 @@ Vec2 unit(Vec2 v) {
     return magnitude > 0.001f ? v * (1 / magnitude) : Vec2{};
 }
 
-Vec2 insideArena(Vec2 position) {
-    return {std::clamp(position.x, boundary, arenaWidth - boundary),
-            std::clamp(position.y, boundary, arenaHeight - boundary)};
+Vec2 insideArena(Vec2 position, Bounds bounds) {
+    return {std::clamp(position.x, bounds.left, bounds.right),
+            std::clamp(position.y, bounds.top, bounds.bottom)};
 }
 
 void decrement(int& ticks) {
@@ -58,7 +60,7 @@ void damage(Actor& target, int amount, int& total) {
 Vec2 retreat(Vec2 position, Vec2 toEnemy) {
     const Vec2 away = toEnemy * -1;
     const Vec2 projected = position + unit(away) * 75;
-    const Vec2 clamped = insideArena(projected);
+    const Vec2 clamped = insideArena(projected, movementBounds(Layout::Standard));
     if (length(projected - clamped) < 1) {
         return away;
     }
@@ -70,11 +72,41 @@ Vec2 retreat(Vec2 position, Vec2 toEnemy) {
 
 }  // namespace
 
+Bounds movementBounds(Layout layout) {
+    if (layout == Layout::Inset) {
+        return {108, 746, 88, 463};
+    }
+    return {boundary, arenaWidth - boundary, boundary, arenaHeight - boundary};
+}
+
+std::array<float, 8> movementAvailability(Vec2 position, Bounds bounds) {
+    constexpr std::array directions{Vec2{0, -1}, Vec2{1, -1}, Vec2{1, 0}, Vec2{1, 1},
+                                    Vec2{0, 1}, Vec2{-1, 1}, Vec2{-1, 0}, Vec2{-1, -1}};
+    std::array<float, 8> values{};
+    for (std::size_t index = 0; index < directions.size(); ++index) {
+        const Vec2 direction = unit(directions[index]);
+        const Vec2 step = direction * walkingSpeed;
+        Vec2 projected = position;
+        for (int tick = 0; tick < probeTicks; ++tick) {
+            projected = insideArena(projected + step, bounds);
+        }
+        const Vec2 displacement = projected - position;
+        const float ratio = (displacement.x * direction.x + displacement.y * direction.y) / (walkingSpeed * probeTicks);
+        values[index] = std::clamp(ratio, 0.0f, 1.0f);
+    }
+    return values;
+}
+
+std::array<float, 8> Arena::movementAvailability() const {
+    return sandbox::movementAvailability(state_.player.position, bounds_);
+}
+
 bool canReachWithMelee(const State& state) {
     return length(state.enemy.position - state.player.position) <= meleeRange;
 }
 
-Arena::Arena(std::uint32_t seed, Ruleset ruleset) : random_(seed), ruleset_(ruleset) {
+Arena::Arena(std::uint32_t seed, Ruleset ruleset, Layout layout)
+    : random_(seed), ruleset_(ruleset), bounds_(movementBounds(layout)) {
     state_.player = {{190, 260}, playerMaxHealth};
     const int offset = static_cast<int>(random_() % 121) - 60;
     state_.enemy = {{610, 260.0f + static_cast<float>(offset)}, enemyMaxHealth};
@@ -133,8 +165,8 @@ Step Arena::advance(Input input) {
     }
 
     const Vec2 movement = s.dodgeTicks > 0 ? s.dodgeDirection * 8
-        : move * (s.parryTicks > 0 ? 1.3f : 3.4f);
-    s.player.position = insideArena(s.player.position + movement);
+        : move * (s.parryTicks > 0 ? 1.3f : walkingSpeed);
+    s.player.position = insideArena(s.player.position + movement, bounds_);
 
     if (s.projectile.ticks > 0) {
         s.projectile.position = s.projectile.position + s.projectile.velocity;
@@ -168,7 +200,7 @@ Step Arena::advance(Input input) {
         } else if (distance <= approachRange) {
             s.enemyWindup = timing.enemyWindup;
         } else {
-            s.enemy.position = insideArena(s.enemy.position + unit(toPlayer) * 2.8f);
+            s.enemy.position = insideArena(s.enemy.position + unit(toPlayer) * 2.8f, bounds_);
         }
     }
 

@@ -1,6 +1,7 @@
 #include "arena.h"
 #include "episode.h"
 
+#include <cmath>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -36,6 +37,9 @@ struct Options {
     std::filesystem::path replay;
     bool headless = false;
     bool stdio = false;
+    bool movementObservation = false;
+    bool movementProbe = false;
+    Layout layout = Layout::Standard;
 };
 
 std::uint32_t number(Arguments value) {
@@ -67,6 +71,19 @@ Options parse(int argc, const Arguments::value_type* const* argv) {
             options.headless = true;
         } else if (arg == ARG("--policy-stdio")) {
             options.stdio = true;
+        } else if (arg == ARG("--movement-observation")) {
+            options.movementObservation = true;
+        } else if (arg == ARG("--movement-probe-stdio")) {
+            options.movementProbe = true;
+        } else if (arg == ARG("--layout")) {
+            const auto layout = value();
+            if (layout == ARG("inset")) {
+                options.layout = Layout::Inset;
+            } else if (layout == ARG("standard")) {
+                options.layout = Layout::Standard;
+            } else {
+                throw std::runtime_error("--layout must be standard or inset");
+            }
         } else if (arg == ARG("--seed")) {
             options.seed = number(value());
         } else if (arg == ARG("--ticks")) {
@@ -97,6 +114,16 @@ Options parse(int argc, const Arguments::value_type* const* argv) {
     if (options.stdio && (options.headless || options.policy)) {
         throw std::runtime_error("--policy-stdio is a separate controller mode");
     }
+    if (options.movementProbe && (options.stdio || options.headless || options.ticks || options.policy
+                                  || !options.recording.empty())) {
+        throw std::runtime_error("--movement-probe-stdio is a separate query mode");
+    }
+    if (options.movementObservation && !options.stdio) {
+        throw std::runtime_error("--movement-observation needs --policy-stdio");
+    }
+    if (options.layout != Layout::Standard && !(options.stdio || options.movementProbe)) {
+        throw std::runtime_error("--layout inset needs a standard-input mode");
+    }
     if (!(options.headless || options.stdio) && (options.policy || options.ticks)) {
         throw std::runtime_error("--policy requires --headless; --ticks requires a headless controller");
     }
@@ -108,17 +135,55 @@ void printHelp() {
               << "exanima-sandbox --headless [--policy cautious|aggressive] [--seed N]\n"
               << "               [--ticks N] [--record NEW_DIRECTORY]\n"
               << "exanima-sandbox --policy-stdio [--seed N] [--ticks N] [--record NEW_DIRECTORY]\n"
+              << "               [--movement-observation] [--layout standard|inset]\n"
+              << "exanima-sandbox --movement-probe-stdio [--layout standard|inset]\n"
               << "exanima-sandbox --replay EPISODE.tsv\n";
 }
 
-Input readController(const State& s) {
+void writeMovementAvailability(const std::array<float, 8>& values) {
+    for (const float value : values) {
+        std::cout << '\t' << value;
+    }
+}
+
+void useMachineOutput() {
+    std::cout.imbue(std::locale::classic());
+    std::cout << std::setprecision(std::numeric_limits<float>::max_digits10);
+}
+
+void runMovementProbe(Layout layout) {
+    const auto bounds = movementBounds(layout);
+    useMachineOutput();
+    std::cout << "bounds\t" << bounds.left << '\t' << bounds.right << '\t' << bounds.top << '\t' << bounds.bottom << '\n';
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream fields(line);
+        fields.imbue(std::locale::classic());
+        Vec2 position;
+        std::string extra;
+        if (!(fields >> position.x >> position.y) || fields >> extra || !std::isfinite(position.x) || !std::isfinite(position.y)
+            || position.x < bounds.left || position.x > bounds.right || position.y < bounds.top || position.y > bounds.bottom) {
+            throw std::runtime_error("Expected one in-bounds x y position per probe request");
+        }
+        std::cout << "probe";
+        writeMovementAvailability(movementAvailability(position, bounds));
+        std::cout << '\n';
+    }
+}
+
+Input readController(const Arena& arena, bool movementObservation) {
+    const State& s = arena.state();
     std::cout << "state\t" << s.tick << '\t' << s.player.position.x << '\t' << s.player.position.y
               << '\t' << s.enemy.position.x << '\t' << s.enemy.position.y
               << '\t' << s.player.health << '\t' << s.enemy.health
               << '\t' << s.meleeCooldown << '\t' << s.rangedCooldown << '\t' << s.parryCooldown
               << '\t' << s.dodgeCooldown << '\t' << s.enemyWindup << '\t' << s.enemyRecovery
               << '\t' << s.projectile.ticks << '\t' << s.parryTicks << '\t' << s.dodgeTicks
-              << '\t' << canReachWithMelee(s) << std::endl;
+              << '\t' << canReachWithMelee(s);
+    if (movementObservation) {
+        writeMovementAvailability(arena.movementAvailability());
+    }
+    std::cout << std::endl;
     std::string line;
     if (!std::getline(std::cin, line)) {
         throw std::runtime_error("External controller ended before the episode");
@@ -144,19 +209,18 @@ void runHeadless(const Options& options) {
     const auto controller = options.stdio ? "external"
         : (policy == Policy::Cautious ? "cautious" : "aggressive");
     if (options.stdio) {
-        std::cout.imbue(std::locale::classic());
-        std::cout << std::setprecision(std::numeric_limits<float>::max_digits10);
+        useMachineOutput();
     }
-    Arena arena(options.seed);
+    Arena arena(options.seed, Ruleset::Spacing, options.layout);
     std::optional<EpisodeLog> log;
     if (!options.recording.empty()) {
         createRecordingDirectory(options.recording);
-        log.emplace(options.recording, 1, options.seed, controller);
+        log.emplace(options.recording, 1, options.seed, controller, options.layout);
     }
     const auto tickLimit = options.ticks.value_or(3600);
     while (arena.state().tick < tickLimit && arena.state().outcome == Outcome::Active) {
         const State before = arena.state();
-        const auto input = options.stdio ? readController(before) : baseline(before, policy);
+        const auto input = options.stdio ? readController(arena, options.movementObservation) : baseline(before, policy);
         const auto step = arena.advance(input);
         if (log) {
             log->frame(before, input, step, arena.state());
@@ -189,6 +253,8 @@ int run(int argc, const Arguments::value_type* const* argv) {
         const auto options = parse(argc, argv);
         if (!options.replay.empty()) {
             verifyReplay(options.replay);
+        } else if (options.movementProbe) {
+            runMovementProbe(options.layout);
         } else if (options.headless || options.stdio) {
             runHeadless(options);
         } else {

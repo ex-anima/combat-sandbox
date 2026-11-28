@@ -60,3 +60,20 @@ if(NOT messages MATCHES "state\t0\t" OR NOT messages MATCHES "state\t1\t"
 endif()
 execute_process(COMMAND "${SANDBOX}" --replay "${run}/external/episode-1.tsv"
     COMMAND_ERROR_IS_FATAL ANY)
+
+string(REPEAT "-1\t0\tnone\n" 50 inset_inputs)
+file(WRITE "${run}/inset-inputs.tsv" "${inset_inputs}")
+execute_process(COMMAND "${SANDBOX}" --policy-stdio --movement-observation --layout inset --seed 42 --ticks 50 --record "${run}/inset"
+    INPUT_FILE "${run}/inset-inputs.tsv" OUTPUT_VARIABLE inset_states COMMAND_ERROR_IS_FATAL ANY)
+string(REGEX MATCH "state[^\n]*" initial "${inset_states}")
+string(REGEX MATCHALL "\t" initial_delimiters "${initial}")
+list(LENGTH initial_delimiters initial_fields)
+if(NOT initial_fields EQUAL 25)
+    message(FATAL_ERROR "Opt-in state must append eight movement values")
+endif()
+file(STRINGS "${run}/inset/episode-1.tsv" inset_header LIMIT_COUNT 1)
+if(NOT inset_header STREQUAL "# sandbox-episode-v3\tseed=42\tcontroller=external\tlayout=inset")
+    message(FATAL_ERROR "The inset layout must be captured in the replay header")
+endif()
+execute_process(COMMAND "${SANDBOX}" --replay "${run}/inset/episode-1.tsv"
+    COMMAND_ERROR_IS_FATAL ANY)

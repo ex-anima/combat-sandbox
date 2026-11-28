@@ -15,8 +15,11 @@ namespace {
 
 constexpr std::string_view originalPrefix = "# sandbox-episode-v1\tseed=";
 constexpr std::string_view spacingPrefix = "# sandbox-episode-v2\tseed=";
+constexpr std::string_view layoutPrefix = "# sandbox-episode-v3\tseed=";
 static_assert(originalPrefix.size() == spacingPrefix.size());
+static_assert(layoutPrefix.size() == spacingPrefix.size());
 constexpr std::string_view controllerTag = "\tcontroller=";
+constexpr std::string_view insetTag = "\tlayout=inset";
 constexpr std::string_view footerPrefix = "# end\t";
 constexpr std::array actions{Action::None, Action::Melee, Action::Ranged,
                              Action::Parry, Action::Dodge};
@@ -110,14 +113,18 @@ void createRecordingDirectory(const std::filesystem::path& path) {
 }
 
 EpisodeLog::EpisodeLog(const std::filesystem::path& directory, unsigned episode,
-                       std::uint32_t seed, std::string_view controller)
+                       std::uint32_t seed, std::string_view controller, Layout layout)
     : path_(directory / ("episode-" + std::to_string(episode) + ".tsv")),
       partial_(path_) {
     partial_ += ".partial";
     stream_.exceptions(std::ios::failbit | std::ios::badbit);
     stream_.open(partial_, std::ios::binary);
     stream_.imbue(std::locale::classic());
-    stream_ << spacingPrefix << seed << controllerTag << controller << '\n' << columns << '\n';
+    stream_ << (layout == Layout::Inset ? layoutPrefix : spacingPrefix) << seed << controllerTag << controller;
+    if (layout == Layout::Inset) {
+        stream_ << insetTag;
+    }
+    stream_ << '\n' << columns << '\n';
 }
 
 void EpisodeLog::frame(const State& before, Input input, const Step& step, const State& after) {
@@ -138,20 +145,25 @@ void verifyReplay(const std::filesystem::path& path) {
         throw std::runtime_error("Unsupported or missing replay header");
     }
     const auto prefix = std::string_view(line).substr(0, spacingPrefix.size());
-    if (prefix != spacingPrefix && prefix != originalPrefix) {
+    if (prefix != spacingPrefix && prefix != originalPrefix && prefix != layoutPrefix) {
         throw std::runtime_error("Unsupported or missing replay header");
     }
-    const auto ruleset = prefix == spacingPrefix ? Ruleset::Spacing : Ruleset::Original;
+    const auto ruleset = prefix == originalPrefix ? Ruleset::Original : Ruleset::Spacing;
+    const auto layout = prefix == layoutPrefix ? Layout::Inset : Layout::Standard;
     const auto endSeed = line.find(controllerTag, prefix.size());
     if (endSeed == std::string::npos || endSeed + controllerTag.size() == line.size()) {
         throw std::runtime_error("Missing replay controller");
+    }
+    const auto controller = std::string_view(line).substr(endSeed + controllerTag.size());
+    if (prefix == layoutPrefix && controller != "external\tlayout=inset") {
+        throw std::runtime_error("Unsupported or missing replay layout");
     }
     const auto seed = parseInteger<std::uint32_t>(
         std::string_view(line).substr(prefix.size(), endSeed - prefix.size()));
     if (!std::getline(file, line) || line != columns) {
         throw std::runtime_error("Unexpected replay columns");
     }
-    Arena arena(seed, ruleset);
+    Arena arena(seed, ruleset, layout);
     while (std::getline(file, line)) {
         const State before = arena.state();
         if (line.compare(0, footerPrefix.size(), footerPrefix) == 0) {
