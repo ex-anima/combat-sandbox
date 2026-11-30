@@ -6,7 +6,7 @@
 - 적극형은 공격 범위 밖으로 물러난 뒤, 상대가 회복하는 동안 접근해 근거리 공격을 사용한다.
 - 같은 상대와 초기 조건에서 두 방식이 모두 유효하도록 설계한다.
 
-현재 구현은 플레이어 조작, 두 시연 성향의 규칙 기반 정책, 고정 시드와 에피소드 기록·재생을 제공한다. Core 모델 연결은 공개 인터페이스가 준비된 뒤 추가한다.
+현재 구현은 플레이어 조작, 두 시연 성향의 규칙 기반 정책, 고정 시드와 에피소드 기록·재생을 제공한다. Core 모델 연결은 Experiment Suite의 후보 실행기를 통해 실행한다.
 
 ## Windows에서 플레이
 
@@ -44,8 +44,12 @@ $sandbox = ".\build\Release\exanima-sandbox.exe"
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-시뮬레이션은 60 Hz 고정 틱으로 동작한다. 현재 규칙은 v2 TSV로 시드, 틱별 관측, 요청·적용 행동과 결과를 기록한다. `--replay`는 v1과 v2 기록을 각각 해당 전투 규칙으로 다시 실행해 결과가 일치하는지 검사한다.
+시뮬레이션은 60 Hz 고정 틱으로 동작한다. 기본 배치의 v2 TSV는 시드, 틱별 관측, 요청·적용 행동과 결과를 기록한다. 변경 배치 `--layout inset`의 외부 정책 실행은 v3 TSV를 사용한다. `--replay`는 v1·v2·v3의 기록에 맞는 규칙과 배치로 결과를 검사한다.
 
-`--policy-stdio`로 외부 정책을 연결하면 매 틱의 관측을 표준 출력으로 받고 이동과 행동을 표준 입력으로 보낼 수 있다. [외부 정책 인터페이스](https://github.com/ex-anima/docs/blob/feature/sandbox-first/SANDBOX_DECISIONS.md#외부-정책-실행)
+`--policy-stdio`로 외부 정책을 연결하면 매 틱의 관측을 표준 출력으로 받고 이동과 행동을 표준 입력으로 보낼 수 있다. [외부 정책 인터페이스](https://github.com/ex-anima/docs/blob/main/SANDBOX_DECISIONS.md#외부-정책-실행)
 
-[에피소드 TSV 규격](https://github.com/ex-anima/docs/blob/84f959a59a624b49bdf25a93ad2b65a540b93ced/SANDBOX_EPISODE_LOG.md) · [통합 프로젝트 기획서 v0.2](https://github.com/ex-anima/docs/blob/84f959a59a624b49bdf25a93ad2b65a540b93ced/PROJECT_PLAN.md)
+## 배포 모델 평가
+
+v0.1.2 Windows x64 패키지에 안정형·공격형 모델과 후보 실행기가 들어 있다. 실행기는 같은 시드를 두 모델에 적용하고 Sandbox 재생을 검사한다. 기본 배치의 48개 평가 시드에서 두 성향을 모두 재현했고, 생성한 재생 96개가 기존 검증과 일치했다. [릴리스](https://github.com/ex-anima/docs/releases/tag/v0.1.2) · [실행 명령과 검증 결과](https://github.com/ex-anima/docs/blob/main/DEVELOPMENT_STATUS.md#전투-기준선과-재현-조건)
+
+[에피소드 TSV 규격](https://github.com/ex-anima/docs/blob/main/SANDBOX_EPISODE_LOG.md) · [통합 프로젝트 기획서 v0.2](https://github.com/ex-anima/docs/blob/main/PROJECT_PLAN.md)
