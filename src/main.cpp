@@ -16,7 +16,8 @@
 namespace exanima::sandbox {
 
 #ifdef _WIN32
-int playWindow(std::uint32_t seed, const std::filesystem::path& recording);
+int playWindow(std::uint32_t seed, const std::filesystem::path& recording,
+               const std::filesystem::path& watch);
 #endif
 
 namespace {
@@ -35,6 +36,7 @@ struct Options {
     std::optional<Policy> policy;
     std::filesystem::path recording;
     std::filesystem::path replay;
+    std::filesystem::path watch;
     bool headless = false;
     bool stdio = false;
     bool movementObservation = false;
@@ -104,12 +106,17 @@ Options parse(int argc, const Arguments::value_type* const* argv) {
             options.recording = value();
         } else if (arg == ARG("--replay")) {
             options.replay = value();
+        } else if (arg == ARG("--watch")) {
+            options.watch = value();
         } else {
             throw std::runtime_error("Unknown option. Run with --help.");
         }
     }
     if (!options.replay.empty() && argc != 3) {
         throw std::runtime_error("--replay must be used by itself");
+    }
+    if (!options.watch.empty() && argc != 3) {
+        throw std::runtime_error("--watch must be used by itself");
     }
     if (options.stdio && (options.headless || options.policy)) {
         throw std::runtime_error("--policy-stdio is a separate controller mode");
@@ -137,7 +144,8 @@ void printHelp() {
               << "exanima-sandbox --policy-stdio [--seed N] [--ticks N] [--record NEW_DIRECTORY]\n"
               << "               [--movement-observation] [--layout standard|inset]\n"
               << "exanima-sandbox --movement-probe-stdio [--layout standard|inset]\n"
-              << "exanima-sandbox --replay EPISODE.tsv\n";
+              << "exanima-sandbox --replay EPISODE.tsv\n"
+              << "exanima-sandbox --watch EPISODE.tsv (Windows)\n";
 }
 
 void writeMovementAvailability(const std::array<float, 8>& values) {
@@ -259,7 +267,7 @@ int run(int argc, const Arguments::value_type* const* argv) {
             runHeadless(options);
         } else {
 #ifdef _WIN32
-            return playWindow(options.seed, options.recording);
+            return playWindow(options.seed, options.recording, options.watch);
 #else
             throw std::runtime_error("The player window requires Windows. Use --headless or --replay.");
 #endif

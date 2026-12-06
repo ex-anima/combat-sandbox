@@ -2,6 +2,7 @@
 
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -58,16 +59,16 @@ std::string frameLine(const State& before, Input input, const Step& step, const 
     return row.str();
 }
 
-template <class Integer>
-Integer parseInteger(std::string_view value) {
-    Integer result{};
+template <class Number>
+Number parseNumber(std::string_view value) {
+    Number result{};
     if (value.empty()) {
-        throw std::runtime_error("Missing replay integer");
+        throw std::runtime_error("Missing replay number");
     }
     const auto end = value.data() + value.size();
     const auto parsed = std::from_chars(value.data(), end, result);
     if (parsed.ec != std::errc{} || parsed.ptr != end) {
-        throw std::runtime_error("Invalid replay integer");
+        throw std::runtime_error("Invalid replay number");
     }
     return result;
 }
@@ -82,26 +83,135 @@ std::string_view nextField(std::string_view& fields) {
     return field;
 }
 
-Input frameInput(std::string_view fields, std::uint32_t tick) {
-    if (parseInteger<std::uint32_t>(nextField(fields)) != tick) {
-        throw std::runtime_error("Unordered replay frames");
-    }
-    const int x = parseInteger<int>(nextField(fields));
-    const int y = parseInteger<int>(nextField(fields));
-    const auto action = nextField(fields);
-    if (x < -1 || x > 1 || y < -1 || y > 1) {
-        throw std::runtime_error("Out-of-range replay input");
-    }
+Action parseAction(std::string_view value) {
     for (const auto candidate : actions) {
-        if (actionName(candidate) == action) {
-            return {x, y, candidate};
+        if (actionName(candidate) == value) {
+            return candidate;
         }
     }
     throw std::runtime_error("Unknown replay action");
 }
 
-bool activeStop(std::string_view reason) {
-    return reason == "limit" || reason == "stopped" || reason == "restart";
+Input frameInput(std::string_view& fields, std::uint32_t tick) {
+    if (parseNumber<std::uint32_t>(nextField(fields)) != tick) {
+        throw std::runtime_error("Unordered replay frames");
+    }
+    const int x = parseNumber<int>(nextField(fields));
+    const int y = parseNumber<int>(nextField(fields));
+    if (x < -1 || x > 1 || y < -1 || y > 1) {
+        throw std::runtime_error("Out-of-range replay input");
+    }
+    return {x, y, parseAction(nextField(fields))};
+}
+
+struct ReplayHeader {
+    std::uint32_t seed;
+    Ruleset ruleset;
+    Layout layout;
+};
+
+ReplayHeader readReplayHeader(std::istream& file) {
+    std::string line;
+    if (!std::getline(file, line)) {
+        throw std::runtime_error("Unsupported or missing replay header");
+    }
+    const auto prefix = std::string_view(line).substr(0, spacingPrefix.size());
+    if (prefix != spacingPrefix && prefix != originalPrefix && prefix != layoutPrefix) {
+        throw std::runtime_error("Unsupported or missing replay header");
+    }
+    const auto ruleset = prefix == originalPrefix ? Ruleset::Original : Ruleset::Spacing;
+    const auto layout = prefix == layoutPrefix ? Layout::Inset : Layout::Standard;
+    const auto endSeed = line.find(controllerTag, prefix.size());
+    if (endSeed == std::string::npos || endSeed + controllerTag.size() == line.size()) {
+        throw std::runtime_error("Missing replay controller");
+    }
+    const auto controller = std::string_view(line).substr(endSeed + controllerTag.size());
+    if (prefix == layoutPrefix && controller != "external\tlayout=inset") {
+        throw std::runtime_error("Unsupported or missing replay layout");
+    }
+    const auto seed = parseNumber<std::uint32_t>(
+        std::string_view(line).substr(prefix.size(), endSeed - prefix.size()));
+    if (!std::getline(file, line) || line != columns) {
+        throw std::runtime_error("Unexpected replay columns");
+    }
+    return {seed, ruleset, layout};
+}
+
+void checkReplayEnding(std::istream& file, std::string_view reason, Outcome outcome) {
+    const bool valid = outcome == Outcome::Active
+        ? reason == "limit" || reason == "stopped" || reason == "restart"
+        : reason == outcomeName(outcome);
+    if (!valid || file.peek() != std::char_traits<char>::eof() || file.bad()) {
+        throw std::runtime_error("Invalid replay ending");
+    }
+}
+
+int nonNegative(std::string_view value, int max = std::numeric_limits<int>::max()) {
+    const auto number = parseNumber<int>(value);
+    if (number < 0 || number > max) {
+        throw std::runtime_error("Out-of-range replay value");
+    }
+    return number;
+}
+
+Vec2 readVector(std::string_view& fields) {
+    const auto x = parseNumber<float>(nextField(fields));
+    const auto y = parseNumber<float>(nextField(fields));
+    if (!std::isfinite(x) || !std::isfinite(y)) {
+        throw std::runtime_error("Non-finite replay vector");
+    }
+    return {x, y};
+}
+
+Actor readActor(std::string_view& fields, int maxHealth, bool last = false) {
+    const auto position = readVector(fields);
+    if (position.x < 0 || position.x > arenaWidth || position.y < 0 || position.y > arenaHeight) {
+        throw std::runtime_error("Replay actor position is outside the arena");
+    }
+    return {position, nonNegative(last ? fields : nextField(fields), maxHealth)};
+}
+
+Outcome parseOutcome(std::string_view value) {
+    for (const auto outcome : {Outcome::Active, Outcome::Won, Outcome::Lost}) {
+        if (value == outcomeName(outcome)) {
+            return outcome;
+        }
+    }
+    throw std::runtime_error("Unknown replay outcome");
+}
+
+State readRecordedFrame(std::string_view fields, State& next) {
+    State before{};
+    before.tick = next.tick;
+    if (before.tick == std::numeric_limits<std::uint32_t>::max()) {
+        throw std::runtime_error("Replay has too many frames");
+    }
+    frameInput(fields, before.tick);
+    parseAction(nextField(fields));
+    before.player = readActor(fields, playerMaxHealth);
+    before.enemy = readActor(fields, enemyMaxHealth);
+    before.meleeCooldown = nonNegative(nextField(fields));
+    before.rangedCooldown = nonNegative(nextField(fields));
+    before.parryCooldown = nonNegative(nextField(fields));
+    before.dodgeCooldown = nonNegative(nextField(fields));
+    before.parryTicks = nonNegative(nextField(fields));
+    before.dodgeTicks = nonNegative(nextField(fields));
+    before.enemyWindup = nonNegative(nextField(fields));
+    before.enemyRecovery = nonNegative(nextField(fields));
+    before.projectile.ticks = nonNegative(nextField(fields));
+    before.projectile.position = readVector(fields);
+    before.projectile.velocity = readVector(fields);
+    before.dodgeDirection = readVector(fields);
+    nonNegative(nextField(fields), enemyMaxHealth);  // Damage to opponent
+    nonNegative(nextField(fields), playerMaxHealth); // Damage to player
+    nonNegative(nextField(fields), 1);               // Parried
+    nonNegative(nextField(fields), 1);               // Dodged
+    // Only positions, HP and outcome are recorded after the last input.
+    next.outcome = parseOutcome(nextField(fields));
+    next.player = readActor(fields, playerMaxHealth);
+    next.enemy = readActor(fields, enemyMaxHealth, true);
+    next.tick = before.tick + 1;
+    return before;
 }
 
 }  // namespace
@@ -138,49 +248,58 @@ void EpisodeLog::finish(const State& state, std::string_view stopReason) {
     std::filesystem::rename(partial_, path_);
 }
 
+Replay readReplay(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        throw std::runtime_error("Cannot open replay file");
+    }
+    if (file.peek() == std::char_traits<char>::eof() && !file.bad()) {
+        throw std::runtime_error("Replay file is empty");
+    }
+    Replay replay;
+    replay.seed = readReplayHeader(file).seed;
+    State next{};
+    std::string line;
+    while (std::getline(file, line)) {
+        if (line.compare(0, footerPrefix.size(), footerPrefix) == 0) {
+            replay.ending = line.substr(footerPrefix.size());
+            checkReplayEnding(file, replay.ending, next.outcome);
+            if (replay.frames.empty()) {
+                throw std::runtime_error("Replay has no recorded ticks");
+            }
+            replay.frames.push_back(next);
+            return replay;
+        }
+        if (next.outcome != Outcome::Active) {
+            throw std::runtime_error("Replay has frames after the episode ended");
+        }
+        replay.frames.push_back(readRecordedFrame(line, next));
+    }
+    if (file.bad()) {
+        throw std::runtime_error("Cannot read replay file");
+    }
+    throw std::runtime_error("Incomplete replay, missing episode ending");
+}
+
 void verifyReplay(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
+    const auto header = readReplayHeader(file);
+    Arena arena(header.seed, header.ruleset, header.layout);
     std::string line;
-    if (!std::getline(file, line)) {
-        throw std::runtime_error("Unsupported or missing replay header");
-    }
-    const auto prefix = std::string_view(line).substr(0, spacingPrefix.size());
-    if (prefix != spacingPrefix && prefix != originalPrefix && prefix != layoutPrefix) {
-        throw std::runtime_error("Unsupported or missing replay header");
-    }
-    const auto ruleset = prefix == originalPrefix ? Ruleset::Original : Ruleset::Spacing;
-    const auto layout = prefix == layoutPrefix ? Layout::Inset : Layout::Standard;
-    const auto endSeed = line.find(controllerTag, prefix.size());
-    if (endSeed == std::string::npos || endSeed + controllerTag.size() == line.size()) {
-        throw std::runtime_error("Missing replay controller");
-    }
-    const auto controller = std::string_view(line).substr(endSeed + controllerTag.size());
-    if (prefix == layoutPrefix && controller != "external\tlayout=inset") {
-        throw std::runtime_error("Unsupported or missing replay layout");
-    }
-    const auto seed = parseInteger<std::uint32_t>(
-        std::string_view(line).substr(prefix.size(), endSeed - prefix.size()));
-    if (!std::getline(file, line) || line != columns) {
-        throw std::runtime_error("Unexpected replay columns");
-    }
-    Arena arena(seed, ruleset, layout);
     while (std::getline(file, line)) {
         const State before = arena.state();
         if (line.compare(0, footerPrefix.size(), footerPrefix) == 0) {
             const std::string_view reason = std::string_view(line).substr(footerPrefix.size());
-            const bool valid = before.outcome == Outcome::Active ? activeStop(reason)
-                : reason == outcomeName(before.outcome);
-            if (!valid || file.peek() != std::char_traits<char>::eof() || file.bad()) {
-                throw std::runtime_error("Invalid replay ending");
-            }
-            std::cout << "Replay verified: seed=" << seed << " ticks=" << before.tick
+            checkReplayEnding(file, reason, before.outcome);
+            std::cout << "Replay verified: seed=" << header.seed << " ticks=" << before.tick
                       << " outcome=" << reason << '\n';
             return;
         }
         if (before.outcome != Outcome::Active) {
             throw std::runtime_error("Replay has frames after the episode ended");
         }
-        const auto input = frameInput(line, before.tick);
+        auto fields = std::string_view(line);
+        const auto input = frameInput(fields, before.tick);
         const auto step = arena.advance(input);
         if (line != frameLine(before, input, step, arena.state())) {
             throw std::runtime_error("Replay diverged at tick " + std::to_string(before.tick));

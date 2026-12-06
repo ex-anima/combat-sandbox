@@ -2,11 +2,15 @@
 #include "episode.h"
 
 #include <windows.h>
+#include <commdlg.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <iomanip>
 #include <iostream>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -53,8 +57,20 @@ void phaseMeter(HDC dc, Vec2 position, int ticks, int maxTicks, COLORREF color) 
     fill(dc, left, top, left + width, top + 4, color);
 }
 
-void drawArena(HDC dc, const RECT& client, const State& s, std::uint32_t seed,
-               bool recording, bool ready) {
+struct ReplayHud {
+    std::uint32_t lastTick;
+    bool playing;
+    std::string_view ending;
+};
+
+std::wstring coordinates(Vec2 position) {
+    std::wostringstream value;
+    value << std::fixed << std::setprecision(3) << L"(" << position.x << L", " << position.y << L")";
+    return value.str();
+}
+
+void drawArena(HDC dc, const RECT& client, const State* frame, std::uint32_t seed,
+               bool recording, bool ready, const ReplayHud* replay) {
     fill(dc, 0, 0, client.right, client.bottom, background);
     SetMapMode(dc, MM_ISOTROPIC);
     SetWindowExtEx(dc, arenaWidth, canvasHeight, nullptr);
@@ -75,53 +91,87 @@ void drawArena(HDC dc, const RECT& client, const State& s, std::uint32_t seed,
         fill(dc, 0, y, arenaWidth, y + 1, grid);
     }
     fill(dc, 0, hudHeight, arenaWidth, hudHeight + 2, muted);
+    if (!frame) {
+        text(dc, 22, 12, L"REPLAY", cyan);
+        text(dc, 22, 58, L"Ctrl+O Open replay    Esc Exit", muted);
+        text(dc, 270, 330, L"Open a recorded episode to watch.", white);
+        return;
+    }
+    const State& s = *frame;
     text(dc, 22, 12, L"PLAYER  " + std::to_wstring(s.player.health) + L" HP", cyan);
     text(dc, 580, 12, L"OPPONENT  " + std::to_wstring(s.enemy.health) + L" HP", red);
     fill(dc, 22, 35, 222, 43, grid);
     fill(dc, 580, 35, 780, 43, grid);
     fill(dc, 22, 35, 22 + s.player.health * 200 / playerMaxHealth, 43, cyan);
     fill(dc, 580, 35, 580 + s.enemy.health * 200 / enemyMaxHealth, 43, red);
-    text(dc, 270, 19, L"Seed " + std::to_wstring(seed) + L"   |   Tick " + std::to_wstring(s.tick));
-    if (recording) {
-        text(dc, 460, 19, L"REC", amber);
-    }
-    if (s.outcome == Outcome::Active && !ready) {
-        if (s.enemyWindup > 0) {
-            text(dc, 270, 36, L"WINDUP - step outside the ring", amber);
-        } else if (s.enemyRecovery > 0) {
-            text(dc, 270, 36, L"RECOVERY - approach or keep firing", cyan);
+    const auto tickLabel = L"Seed " + std::to_wstring(seed) + L"   |   Tick " + std::to_wstring(s.tick);
+    const bool ended = replay && s.tick == replay->lastTick;
+    if (replay) {
+        text(dc, 270, 12, tickLabel + L" / " + std::to_wstring(replay->lastTick));
+        if (ended) {
+            const std::wstring ending(replay->ending.begin(), replay->ending.end());
+            text(dc, 270, 32, L"REPLAY ENDED   |   End: " + ending, amber);
+            text(dc, 270, 49, L"Final frame records position and HP", muted);
         } else {
-            text(dc, 270, 36, L"Keep distance or draw an attack", muted);
+            text(dc, 270, 32, replay->playing ? L"REPLAY PLAYING" : L"REPLAY PAUSED", cyan);
+            text(dc, 270, 49, L"Windup " + std::to_wstring(s.enemyWindup)
+                + L"   |   Recovery " + std::to_wstring(s.enemyRecovery), muted);
         }
+        text(dc, 22, 49, coordinates(s.player.position), cyan);
+        text(dc, 580, 49, coordinates(s.enemy.position), red);
+        text(dc, 22, 72, L"Ctrl+O Open replay      Space Play/Pause      Right Step      Home First tick      Esc Exit", muted);
+    } else {
+        text(dc, 270, 19, tickLabel);
+        if (recording) {
+            text(dc, 460, 19, L"REC", amber);
+        }
+        if (s.outcome == Outcome::Active && !ready) {
+            if (s.enemyWindup > 0) {
+                text(dc, 270, 36, L"WINDUP - step outside the ring", amber);
+            } else if (s.enemyRecovery > 0) {
+                text(dc, 270, 36, L"RECOVERY - approach or keep firing", cyan);
+            } else {
+                text(dc, 270, 36, L"Keep distance or draw an attack", muted);
+            }
+        }
+        text(dc, 22, 58, L"WASD Move", muted);
+        text(dc, 132, 58, L"J Melee", s.meleeCooldown == 0 ? white : muted);
+        text(dc, 223, 58, L"K Ranged", s.rangedCooldown == 0 ? white : muted);
+        text(dc, 320, 58, L"L Parry", s.parryCooldown == 0 ? white : muted);
+        text(dc, 405, 58, L"Space Dodge", s.dodgeCooldown == 0 ? white : muted);
+        text(dc, 570, 58, L"R Restart    Esc Exit", muted);
+        text(dc, 22, 75, L"Ctrl+O Open replay", muted);
     }
-    text(dc, 22, 58, L"WASD Move", muted);
-    text(dc, 132, 58, L"J Melee", s.meleeCooldown == 0 ? white : muted);
-    text(dc, 223, 58, L"K Ranged", s.rangedCooldown == 0 ? white : muted);
-    text(dc, 320, 58, L"L Parry", s.parryCooldown == 0 ? white : muted);
-    text(dc, 405, 58, L"Space Dodge", s.dodgeCooldown == 0 ? white : muted);
-    text(dc, 570, 58, L"R Restart    Esc Exit", muted);
 
     IntersectClipRect(dc, 0, hudHeight, arenaWidth, canvasHeight);
     if (s.enemyWindup > 0 && s.outcome == Outcome::Active) {
         circle(dc, s.enemy.position, static_cast<int>(enemyAttackRange), amber, false);
-        phaseMeter(dc, s.enemy.position, spacingWindupTicks - s.enemyWindup, spacingWindupTicks, amber);
+        if (!replay) {
+            phaseMeter(dc, s.enemy.position, spacingWindupTicks - s.enemyWindup, spacingWindupTicks, amber);
+        }
     } else if (s.enemyRecovery > 0 && s.outcome == Outcome::Active) {
         circle(dc, s.enemy.position, 31, cyan, false);
-        phaseMeter(dc, s.enemy.position, s.enemyRecovery, spacingRecoveryMaxTicks, cyan);
+        if (!replay) {
+            phaseMeter(dc, s.enemy.position, s.enemyRecovery, spacingRecoveryMaxTicks, cyan);
+        }
     }
-    if (s.player.health > 0) {
-        circle(dc, s.player.position, 15, cyan, true);
+    if (s.player.health > 0 || replay) {
+        circle(dc, s.player.position, 15, cyan, s.player.health > 0);
         if (s.parryTicks > 0 || s.dodgeTicks > 0) {
             circle(dc, s.player.position, 22, s.parryTicks > 0 ? amber : cyan, false);
         }
     }
-    if (s.enemy.health > 0) {
-        circle(dc, s.enemy.position, 18, s.enemyWindup > 0 ? amber : red, true);
+    if (s.enemy.health > 0 || replay) {
+        circle(dc, s.enemy.position, 18, s.enemyWindup > 0 ? amber : red, s.enemy.health > 0);
     }
-    if (s.projectile.ticks > 0) {
-        circle(dc, s.projectile.position, 5, white, true);
+    const Vec2 projectile = s.projectile.position;
+    constexpr int projectileRadius = 5;
+    if (s.projectile.ticks > 0 && projectile.x >= -projectileRadius
+        && projectile.x <= arenaWidth + projectileRadius && projectile.y >= -projectileRadius
+        && projectile.y <= arenaHeight + projectileRadius) {
+        circle(dc, projectile, projectileRadius, white, true);
     }
-    if (ready || s.outcome != Outcome::Active) {
+    if (!replay && (ready || s.outcome != Outcome::Active)) {
         fill(dc, 270, 309, 530, 403, background);
         const bool won = s.outcome == Outcome::Won;
         if (ready) {
@@ -134,7 +184,8 @@ void drawArena(HDC dc, const RECT& client, const State& s, std::uint32_t seed,
     }
 }
 
-void paint(HWND window, const State& s, std::uint32_t seed, bool recording, bool ready) {
+void paint(HWND window, const State* frame, std::uint32_t seed = 0, bool recording = false,
+           bool ready = false, const ReplayHud* replay = nullptr) {
     PAINTSTRUCT info{};
     const HDC target = BeginPaint(window, &info);
     RECT client{};
@@ -145,14 +196,14 @@ void paint(HWND window, const State& s, std::uint32_t seed, bool recording, bool
         if (bitmap) {
             const auto previous = SelectObject(buffer, bitmap);
             const int saved = SaveDC(buffer);
-            drawArena(buffer, client, s, seed, recording, ready);
+            drawArena(buffer, client, frame, seed, recording, ready, replay);
             RestoreDC(buffer, saved);
             BitBlt(target, 0, 0, client.right, client.bottom, buffer, 0, 0, SRCCOPY);
             SelectObject(buffer, previous);
             DeleteObject(bitmap);
         } else {
             const int saved = SaveDC(target);
-            drawArena(target, client, s, seed, recording, ready);
+            drawArena(target, client, frame, seed, recording, ready, replay);
             RestoreDC(target, saved);
         }
         if (buffer) {
@@ -162,10 +213,14 @@ void paint(HWND window, const State& s, std::uint32_t seed, bool recording, bool
     EndPaint(window, &info);
 }
 
-class PlayerSession {
+class WindowSession {
 public:
-    PlayerSession(std::uint32_t seed, const std::filesystem::path& recording)
-        : arena_(seed), seed_(seed), recording_(recording) {
+    WindowSession(std::uint32_t seed, const std::filesystem::path& recording, bool watchOnly)
+        : seed_(seed), recording_(recording) {
+        if (watchOnly) {
+            return;
+        }
+        arena_.emplace(seed_);
         if (!recording_.empty()) {
             createRecordingDirectory(recording_);
             startRecording();
@@ -173,6 +228,7 @@ public:
     }
 
     LRESULT handle(HWND window, UINT message, WPARAM key, LPARAM flags);
+    void openReplay(HWND window, const std::filesystem::path& path);
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -184,14 +240,14 @@ private:
 
     void finishRecording(std::string_view reason) {
         if (log_) {
-            log_->finish(arena_.state(), reason);
+            log_->finish(arena_->state(), reason);
             log_.reset();
         }
     }
 
     void restart() {
         finishRecording("restart");
-        arena_ = Arena(seed_);
+        arena_.emplace(seed_);
         ready_ = true;
         elapsed_ = 0;
         lastFrame_ = Clock::now();
@@ -203,19 +259,19 @@ private:
 
     void update() {
         const auto now = Clock::now();
-        if (focused_ && !ready_ && arena_.state().outcome == Outcome::Active) {
+        if (focused_ && !ready_ && arena_->state().outcome == Outcome::Active) {
             elapsed_ += std::min(std::chrono::duration<double>(now - lastFrame_).count(), 0.25);
         }
         lastFrame_ = now;
-        while (elapsed_ >= tickSeconds && arena_.state().outcome == Outcome::Active) {
+        while (elapsed_ >= tickSeconds && arena_->state().outcome == Outcome::Active) {
             elapsed_ -= tickSeconds;
-            const State before = arena_.state();
+            const State before = arena_->state();
             const Input input{static_cast<int>(right_) - static_cast<int>(left_),
                               static_cast<int>(down_) - static_cast<int>(up_), action_};
             action_ = Action::None;
-            const auto step = arena_.advance(input);
+            const auto step = arena_->advance(input);
             if (log_) {
-                log_->frame(before, input, step, arena_.state());
+                log_->frame(before, input, step, arena_->state());
             }
             if (step.outcome != Outcome::Active) {
                 finishRecording("stopped");
@@ -224,11 +280,22 @@ private:
     }
 
     void keyChanged(WPARAM key, bool pressed, bool repeated);
+    void openReplayDialog(HWND window);
+    void replayKey(WPARAM key);
+    void updateReplay(HWND window);
+    void pauseReplay() {
+        playing_ = false;
+        elapsed_ = 0;
+    }
+    bool replayEnded() const { return replayFrame_ == replay_->frames.size() - 1; }
 
-    Arena arena_;
+    std::optional<Arena> arena_;
     std::uint32_t seed_;
     std::filesystem::path recording_;
     std::optional<EpisodeLog> log_;
+    std::optional<Replay> replay_;
+    std::size_t replayFrame_ = 0;
+    bool playing_ = false;
     unsigned episode_ = 0;
     Clock::time_point lastFrame_ = Clock::now();
     double elapsed_ = 0;
@@ -241,7 +308,86 @@ private:
     Action action_ = Action::None;
 };
 
-void PlayerSession::keyChanged(WPARAM key, bool pressed, bool repeated) {
+void WindowSession::openReplay(HWND window, const std::filesystem::path& path) {
+    pauseReplay();
+    try {
+        replay_ = readReplay(path);
+    } catch (const std::exception& error) {
+        const std::string_view message(error.what());
+        const std::wstring reason(message.begin(), message.end());
+        MessageBoxW(window, reason.c_str(), L"Cannot open replay", MB_OK | MB_ICONERROR);
+        return;
+    }
+    finishRecording("stopped");
+    replayFrame_ = 0;
+    InvalidateRect(window, nullptr, FALSE);
+}
+
+void WindowSession::openReplayDialog(HWND window) {
+    if (replay_) {
+        pauseReplay();
+        InvalidateRect(window, nullptr, FALSE);
+    }
+    std::array<wchar_t, 32768> path{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = window;
+    dialog.lpstrFilter = L"Episode records (*.tsv)\0*.tsv\0All files (*.*)\0*.*\0";
+    dialog.lpstrFile = path.data();
+    dialog.nMaxFile = static_cast<DWORD>(path.size());
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameW(&dialog)) {
+        openReplay(window, path.data());
+    } else if (CommDlgExtendedError() != 0) {
+        MessageBoxW(window, L"The Windows file picker could not open.", L"Cannot open replay",
+                    MB_OK | MB_ICONERROR);
+    }
+}
+
+void WindowSession::replayKey(WPARAM key) {
+    switch (key) {
+    case VK_SPACE:
+        if (playing_) {
+            pauseReplay();
+        } else if (!replayEnded()) {
+            playing_ = true;
+            lastFrame_ = Clock::now();
+        }
+        break;
+    case VK_RIGHT:
+        pauseReplay();
+        if (!replayEnded()) {
+            ++replayFrame_;
+        }
+        break;
+    case VK_HOME:
+        pauseReplay();
+        replayFrame_ = 0;
+        break;
+    }
+}
+
+void WindowSession::updateReplay(HWND window) {
+    if (!playing_) {
+        return;
+    }
+    const auto now = Clock::now();
+    elapsed_ += std::min(std::chrono::duration<double>(now - lastFrame_).count(), 0.25);
+    lastFrame_ = now;
+    const auto before = replayFrame_;
+    while (elapsed_ >= tickSeconds && !replayEnded()) {
+        elapsed_ -= tickSeconds;
+        ++replayFrame_;
+    }
+    if (replayEnded()) {
+        pauseReplay();
+    }
+    if (before != replayFrame_) {
+        InvalidateRect(window, nullptr, FALSE);
+    }
+}
+
+void WindowSession::keyChanged(WPARAM key, bool pressed, bool repeated) {
     switch (key) {
     case 'W': up_ = pressed; return;
     case 'S': down_ = pressed; return;
@@ -270,7 +416,7 @@ void PlayerSession::keyChanged(WPARAM key, bool pressed, bool repeated) {
     }
 }
 
-LRESULT PlayerSession::handle(HWND window, UINT message, WPARAM key, LPARAM flags) {
+LRESULT WindowSession::handle(HWND window, UINT message, WPARAM key, LPARAM flags) {
     switch (message) {
     case WM_SETFOCUS:
         focused_ = true;
@@ -281,22 +427,46 @@ LRESULT PlayerSession::handle(HWND window, UINT message, WPARAM key, LPARAM flag
         up_ = down_ = left_ = right_ = false;
         action_ = Action::None;
         return 0;
-    case WM_KEYDOWN:
+    case WM_KEYDOWN: {
+        const bool repeated = (flags & (1L << 30)) != 0;
         if (key == VK_ESCAPE) {
             SendMessageW(window, WM_CLOSE, 0, 0);
-        } else {
-            keyChanged(key, true, (flags & (1L << 30)) != 0);
+        } else if (key == 'O' && GetKeyState(VK_CONTROL) < 0) {
+            if (!repeated) {
+                openReplayDialog(window);
+            }
+        } else if (replay_) {
+            if (!repeated) {
+                replayKey(key);
+                InvalidateRect(window, nullptr, FALSE);
+            }
+        } else if (arena_) {
+            keyChanged(key, true, repeated);
         }
         return 0;
+    }
     case WM_KEYUP:
-        keyChanged(key, false, false);
+        if (!replay_ && arena_) {
+            keyChanged(key, false, false);
+        }
         return 0;
     case WM_TIMER:
-        update();
-        InvalidateRect(window, nullptr, FALSE);
+        if (replay_) {
+            updateReplay(window);
+        } else if (arena_) {
+            update();
+            InvalidateRect(window, nullptr, FALSE);
+        }
         return 0;
     case WM_PAINT:
-        paint(window, arena_.state(), seed_, log_.has_value(), ready_);
+        if (replay_) {
+            const ReplayHud hud{replay_->frames.back().tick, playing_, replay_->ending};
+            paint(window, &replay_->frames[replayFrame_], replay_->seed, false, false, &hud);
+        } else if (arena_) {
+            paint(window, &arena_->state(), seed_, log_.has_value(), ready_);
+        } else {
+            paint(window, nullptr);
+        }
         return 0;
     case WM_ERASEBKGND:
         return 1;
@@ -323,7 +493,7 @@ LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM key, LPARAM flags) {
         const auto fields = reinterpret_cast<const CREATESTRUCTW*>(flags);
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(fields->lpCreateParams));
     }
-    const auto session = reinterpret_cast<PlayerSession*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    const auto session = reinterpret_cast<WindowSession*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     try {
         return session ? session->handle(window, message, key, flags)
                        : DefWindowProcW(window, message, key, flags);
@@ -337,8 +507,9 @@ LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM key, LPARAM flags) {
 
 }  // namespace
 
-int playWindow(std::uint32_t seed, const std::filesystem::path& recording) {
-    PlayerSession session(seed, recording);
+int playWindow(std::uint32_t seed, const std::filesystem::path& recording,
+               const std::filesystem::path& watch) {
+    WindowSession session(seed, recording, !watch.empty());
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW windowClass{};
     windowClass.style = CS_HREDRAW | CS_VREDRAW;
@@ -362,6 +533,9 @@ int playWindow(std::uint32_t seed, const std::filesystem::path& recording) {
         throw std::runtime_error("Cannot start the Sandbox timer");
     }
     ShowWindow(window, SW_SHOWNORMAL);
+    if (!watch.empty()) {
+        session.openReplay(window, watch);
+    }
     MSG message{};
     int read = 0;
     while ((read = GetMessageW(&message, nullptr, 0, 0)) > 0) {

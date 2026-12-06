@@ -4,6 +4,8 @@
 
 #include <filesystem>
 #include <fstream>
+#include <string>
+#include <vector>
 
 namespace exanima::sandbox {
 
@@ -21,7 +23,15 @@ private:
     std::ofstream stream_;
 };
 
+struct Replay {
+    std::uint32_t seed = 0;
+    // One state before each recorded input, then the final actor state.
+    std::vector<State> frames;
+    std::string ending;
+};
+
 void createRecordingDirectory(const std::filesystem::path& path);
+Replay readReplay(const std::filesystem::path& path);
 void verifyReplay(const std::filesystem::path& path);
 
 }  // namespace exanima::sandbox
